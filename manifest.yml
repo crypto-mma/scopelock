@@ -1,0 +1,187 @@
+# ScopeLock Forge manifest. Jira-only, single product.
+# Jira-only on purpose: installing a rovo:mcp app into Jira AND Confluence currently
+# stops the external MCP endpoint from exposing tools (Codegeist forum topic 46161).
+# app.id is the registered Forge app (Developer Space crypto-mma).
+app:
+  id: ari:cloud:ecosystem::app/a9faa44d-625d-4b69-9357-53931bc7ad50
+  runtime:
+    name: nodejs24.x
+    architecture: arm64
+    memoryMB: 256
+  rovo:
+    tag: scplock
+    description: Policy checks, human approval and snapshot rollback for AI agent changes to Jira
+    keywords:
+      - jira-governance
+      - approval
+      - audit-log
+
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - storage:app
+
+modules:
+  function:
+    - key: fn-resolver
+      handler: index.resolverHandler
+    - key: fn-check-policy
+      handler: index.checkWritePolicy
+    - key: fn-propose-change
+      handler: index.proposeIssueChange
+    - key: fn-list-pending
+      handler: index.listPendingProposals
+    - key: fn-verify-chain
+      handler: index.verifyAuditChain
+
+  action:
+    - key: check_write_policy
+      name: Check write policy
+      function: fn-check-policy
+      actionVerb: GET
+      description: Dry-run a Jira change against the ScopeLock policy. Returns allowed, out-of-policy or release-gate blocked, with reasons and linked issues.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: One Jira issue key, for example DEMO-12
+        fieldsJson:
+          title: Fields JSON
+          type: string
+          required: false
+          description: JSON object of field changes, for example {"priority":"High","labels":["release"]}
+        targetStatus:
+          title: Target status
+          type: string
+          required: false
+          description: Status name to move the issue to, for example Done
+        operation:
+          title: Operation
+          type: string
+          required: false
+          description: UPDATE by default. DELETE is always refused and recorded.
+        depth:
+          title: Link depth
+          type: integer
+          required: false
+          description: How many levels of issue links to report, 1 to 3. Defaults to 1.
+    - key: propose_issue_change
+      name: Propose issue change
+      function: fn-propose-change
+      actionVerb: CREATE
+      description: Stage a field change or status move on one Jira issue for human approval. Creates a before and after diff; nothing is written to Jira.
+      inputs:
+        issueKey:
+          title: Issue key
+          type: string
+          required: true
+          description: One Jira issue key, for example DEMO-12
+        fieldsJson:
+          title: Fields JSON
+          type: string
+          required: false
+          description: JSON object of field changes, for example {"priority":"High"}
+        targetStatus:
+          title: Target status
+          type: string
+          required: false
+          description: Status name to move the issue to, for example Ready for Release
+        rationale:
+          title: Rationale
+          type: string
+          required: false
+          description: Why the change is needed. Shown to the approver as untrusted text.
+        operation:
+          title: Operation
+          type: string
+          required: false
+          description: UPDATE by default. DELETE is always refused and recorded.
+    - key: list_pending_proposals
+      name: List pending proposals
+      function: fn-list-pending
+      actionVerb: GET
+      description: List agent proposals waiting for human approval in Jira, with their before and after diffs.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: false
+          description: Optional Jira project key filter
+    - key: verify_audit_chain
+      name: Verify audit chain
+      function: fn-verify-chain
+      actionVerb: GET
+      description: Recompute the SHA-256 hash chain of the ScopeLock audit log and report the first altered, missing or reordered entry.
+      inputs:
+        limit:
+          title: Recent entries
+          type: integer
+          required: false
+          description: How many recent log entries to return with the result. Defaults to 5.
+
+  rovo:mcp:
+    - key: scopelock-mcp
+      name: ScopeLock Governance
+      tools:
+        - check_write_policy
+        - propose_issue_change
+        - list_pending_proposals
+        - verify_audit_chain
+
+  rovo:skill:
+    - key: scopelock-release-guard
+      source:
+        dir: skills/scopelock-release-guard
+      dependencies:
+        tools:
+          - check_write_policy
+          - propose_issue_change
+          - list_pending_proposals
+          - verify_audit_chain
+
+  rovo:agent:
+    - key: scopelock-guardian
+      name: ScopeLock Guardian
+      description: Release governance agent. Checks Jira changes against policy, stages them for human approval and confirms audit log integrity.
+      prompt: resource:agent-prompt;prompt.md
+      conversationStarters:
+        - Can DEMO-1 move to Done?
+        - Stage a priority change for DEMO-6
+        - Show proposals waiting for approval
+        - Check the ScopeLock audit log integrity
+      actions:
+        - check_write_policy
+        - propose_issue_change
+        - list_pending_proposals
+        - verify_audit_chain
+      skills:
+        - scopelock-release-guard
+
+  jira:projectPage:
+    - key: scopelock-hub
+      title: ScopeLock Hub
+      resource: hub
+      render: native
+      resolver:
+        function: fn-resolver
+
+  jira:issuePanel:
+    - key: scopelock-guard
+      title: ScopeLock Guard
+      icon: resource:icons;scopelock.svg
+      resource: panel
+      render: native
+      resolver:
+        function: fn-resolver
+
+resources:
+  - key: hub
+    path: src/frontend/hub.jsx
+  - key: panel
+    path: src/frontend/panel.jsx
+  - key: icons
+    path: assets
+  - key: agent-prompt
+    path: src/prompts
